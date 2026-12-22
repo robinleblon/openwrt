@@ -20,7 +20,7 @@ define Device/alta_route10
 	DEVICE_VENDOR := Alta Labs
 	DEVICE_MODEL := Route10
 	SOC := ipq9574
-	DEVICE_PACKAGES := block-mount f2fsck kmod-sfp mkf2fs
+	DEVICE_PACKAGES := block-mount f2fsck kmod-leds-lp5562 kmod-sfp mkf2fs
 endef
 TARGET_DEVICES += alta_route10
 

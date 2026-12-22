@@ -17,6 +17,17 @@ alta,route10)
 	ucidef_set_led_netdev "led1g_wan2" "WAN2 sub-10G" "blue:wan-2" "wan2" "link_10 link_100 link_1000 link_2500 link_5000"
 	ucidef_set_led_netdev "led10g_lan4" "LAN4 10G" "white:lan-4" "lan4" "link_10000"
 	ucidef_set_led_netdev "led1g_lan4" "LAN4 sub-10G" "blue:lan-4" "lan4" "link_10 link_100 link_1000 link_2500 link_5000"
+
+	# RJ45 ports: three LEDs per port on the QCA8084, as the vendor
+	# firmware uses them: white at 2.5G, amber at 10/100M, blue at 1G.
+	# No traffic blink: the PHY blinks a LED on traffic whatever the
+	# link speed, so the LEDs of the other speeds would flash too.
+	for p in "01 lan 3" "02 lan 2" "03 lan 1" "04 wan 1"; do
+		set -- $p
+		ucidef_set_led_netdev "rj45_$2$3_2500" "$2$3 2.5G" "90000.mdio-1:$1:white:$2-$3" "$2$3" "link_2500"
+		ucidef_set_led_netdev "rj45_$2$3_100" "$2$3 10/100M" "90000.mdio-1:$1:amber:$2-$3" "$2$3" "link_10 link_100"
+		ucidef_set_led_netdev "rj45_$2$3_1000" "$2$3 1G" "90000.mdio-1:$1:blue:$2-$3" "$2$3" "link_1000"
+	done
 	;;
 esac
 

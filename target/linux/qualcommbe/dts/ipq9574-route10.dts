@@ -368,6 +368,35 @@
 			clocks = <&qca8k_nsscc NSS_CC_GEPHY0_SYS_CLK>;
 			resets = <&qca8k_nsscc NSS_CC_GEPHY0_SYS_ARES>;
 			qcom,xpcs-channel = <0>;
+
+			leds {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				led@0 {
+					reg = <0>;
+					color = <LED_COLOR_ID_WHITE>;
+					function = LED_FUNCTION_LAN;
+					function-enumerator = <3>;
+					active-low;
+				};
+
+				led@1 {
+					reg = <1>;
+					color = <LED_COLOR_ID_AMBER>;
+					function = LED_FUNCTION_LAN;
+					function-enumerator = <3>;
+					active-low;
+				};
+
+				led@2 {
+					reg = <2>;
+					color = <LED_COLOR_ID_BLUE>;
+					function = LED_FUNCTION_LAN;
+					function-enumerator = <3>;
+					active-low;
+				};
+			};
 		};
 
 		phy1: ethernet-phy@2 {
@@ -376,6 +405,35 @@
 			clocks = <&qca8k_nsscc NSS_CC_GEPHY1_SYS_CLK>;
 			resets = <&qca8k_nsscc NSS_CC_GEPHY1_SYS_ARES>;
 			qcom,xpcs-channel = <1>;
+
+			leds {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				led@0 {
+					reg = <0>;
+					color = <LED_COLOR_ID_WHITE>;
+					function = LED_FUNCTION_LAN;
+					function-enumerator = <2>;
+					active-low;
+				};
+
+				led@1 {
+					reg = <1>;
+					color = <LED_COLOR_ID_AMBER>;
+					function = LED_FUNCTION_LAN;
+					function-enumerator = <2>;
+					active-low;
+				};
+
+				led@2 {
+					reg = <2>;
+					color = <LED_COLOR_ID_BLUE>;
+					function = LED_FUNCTION_LAN;
+					function-enumerator = <2>;
+					active-low;
+				};
+			};
 		};
 
 		phy2: ethernet-phy@3 {
@@ -384,6 +442,35 @@
 			clocks = <&qca8k_nsscc NSS_CC_GEPHY2_SYS_CLK>;
 			resets = <&qca8k_nsscc NSS_CC_GEPHY2_SYS_ARES>;
 			qcom,xpcs-channel = <2>;
+
+			leds {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				led@0 {
+					reg = <0>;
+					color = <LED_COLOR_ID_WHITE>;
+					function = LED_FUNCTION_LAN;
+					function-enumerator = <1>;
+					active-low;
+				};
+
+				led@1 {
+					reg = <1>;
+					color = <LED_COLOR_ID_AMBER>;
+					function = LED_FUNCTION_LAN;
+					function-enumerator = <1>;
+					active-low;
+				};
+
+				led@2 {
+					reg = <2>;
+					color = <LED_COLOR_ID_BLUE>;
+					function = LED_FUNCTION_LAN;
+					function-enumerator = <1>;
+					active-low;
+				};
+			};
 		};
 
 		phy3: ethernet-phy@4 {
@@ -392,6 +479,35 @@
 			clocks = <&qca8k_nsscc NSS_CC_GEPHY3_SYS_CLK>;
 			resets = <&qca8k_nsscc NSS_CC_GEPHY3_SYS_ARES>;
 			qcom,xpcs-channel = <3>;
+
+			leds {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				led@0 {
+					reg = <0>;
+					color = <LED_COLOR_ID_WHITE>;
+					function = LED_FUNCTION_WAN;
+					function-enumerator = <1>;
+					active-low;
+				};
+
+				led@1 {
+					reg = <1>;
+					color = <LED_COLOR_ID_AMBER>;
+					function = LED_FUNCTION_WAN;
+					function-enumerator = <1>;
+					active-low;
+				};
+
+				led@2 {
+					reg = <2>;
+					color = <LED_COLOR_ID_BLUE>;
+					function = LED_FUNCTION_WAN;
+					function-enumerator = <1>;
+					active-low;
+				};
+			};
 		};
 
 		/* SRDS1 / PCS1 (PCS component at MDIO 6) */

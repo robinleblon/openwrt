@@ -1,0 +1,135 @@
+From: Robin L <robin@leblon.tech>
+Date: Tue, 22 Dec 2026 01:00:00 +0100
+Subject: [PATCH] net: pcs: qcom-ipq9574: set up XPCS EEE for 10G-QXGMII
+
+The PHYs of a QCA8084 negotiate EEE with their link partners, and the
+low power idle they signal has to pass through the XPCS of the UNIPHY
+to the MACs. The driver leaves the EEE registers of the XPCS at their
+reset values. Frames received while a PHY uses low power idle are then
+corrupted, and the MAC counts rx_crc_err and rx_frag_err.
+
+On an Alta Labs Route10 with a 2.5G link to a Realtek USB adapter
+(r8152), 20 seconds of TCP into the port gave about 300 CRC errors and
+1.3 to 1.7 instead of 2.35 Gbit/s. The vendor firmware, which
+advertises EEE on these ports too, counts none on the same unit, port,
+cable and adapter. Of 56 UNIPHY, XPCS and LPI registers named in the
+driver or in the Qualcomm SSDK, the two systems differ in four apart
+from status bits:
+
+  VR_XS_PCS_EEE_MCTRL0  0x38006  vendor 0x81df  here 0x899c
+  VR_XS_PCS_EEE_TXTIMER 0x38008  vendor 0x16ca  here 0x0000
+  VR_XS_PCS_EEE_RXTIMER 0x38009  vendor 0x1cc8  here 0x0000
+  VR_XS_PCS_EEE_MCTRL1  0x3800b  vendor 0x0101  here 0x0000
+
+Writing the vendor's values into the running system stops the errors
+(none in 24 million frames on two ports), writing the reset values back
+brings them back.
+
+Program these registers when the XPCS is set up for 10G-QXGMII: timer
+scale and timers first, then the transparent LPI mode for both
+directions, then the receive and transmit LPI enables. Register and
+field layout, the timer values and the order are those of the Qualcomm
+SSDK (__adpt_hppe_uniphy_uqxgmii_eee_set() in adpt_hppe_uniphy.c).
+
+Assisted-by: hermes-agent:claude-fable-5-2
+Signed-off-by: Robin L <robin@leblon.tech>
+---
+ drivers/net/pcs/pcs-qcom-ipq9574.c | 67 +
+
+--- a/drivers/net/pcs/pcs-qcom-ipq9574.c
++++ b/drivers/net/pcs/pcs-qcom-ipq9574.c
+@@ -94,13 +94,32 @@
+ #define XPCS_USXG_ADPT_RESET		BIT(10)
+ #define XPCS_USXG_EN			BIT(9)
+ 
++#define XPCS_EEE_MCTRL0			0x38006
++#define XPCS_EEE_LTX_EN			BIT(0)
++#define XPCS_EEE_LRX_EN			BIT(1)
++#define XPCS_EEE_SIGN_BIT		BIT(6)
++#define XPCS_EEE_MULT_FACT_100NS	GENMASK(11, 8)
++
+ #define XPCS_KR_CTRL			0x38007
+ #define XPCS_USXG_MODE_MASK		GENMASK(12, 10)
+ #define XPCS_10G_QXGMII_MODE		FIELD_PREP(XPCS_USXG_MODE_MASK, 0x5)
+ 
++#define XPCS_EEE_TXTIMER		0x38008
++#define XPCS_EEE_TSL_RES		GENMASK(5, 0)
++#define XPCS_EEE_T1U_RES		GENMASK(7, 6)
++#define XPCS_EEE_TWL_RES		GENMASK(12, 8)
++
++#define XPCS_EEE_RXTIMER		0x38009
++#define XPCS_EEE_100US_RES		GENMASK(7, 0)
++#define XPCS_EEE_TWR_RES		GENMASK(13, 8)
++
+ #define XPCS_DIG_STS			0x3800a
+ #define XPCS_DIG_STS_AM_COUNT		GENMASK(14, 0)
+ 
++#define XPCS_EEE_MCTRL1			0x3800b
++#define XPCS_EEE_TRN_LPI		BIT(0)
++#define XPCS_EEE_TRN_RXLPI		BIT(8)
++
+ /* DIG control for MII1 - MII3 */
+ #define XPCS_MII1_DIG_CTRL(x)		(0x1a8000 + 0x10000 * ((x) - 1))
+ #define XPCS_MII1_USXG_ADPT_RESET	BIT(5)
+@@ -536,6 +555,50 @@
+ 	return ipq_pcs_config_mode(qpcs, PHY_INTERFACE_MODE_2500BASEX);
+ }
+ 
++/* The four PHYs behind a 10G-QXGMII link negotiate EEE on their own, and
++ * the low power idle they then signal has to pass through the XPCS to the
++ * MACs. With the EEE registers of the XPCS left at their reset values,
++ * frames received while a PHY uses low power idle are corrupted and the
++ * MAC counts CRC and fragment errors. Set the timers and enable the
++ * transparent LPI mode in both directions, with the values and in the
++ * order the Qualcomm SSDK uses.
++ */
++static int ipq_pcs_config_qxgmii_eee(struct ipq_pcs *qpcs)
++{
++	int ret;
++
++	ret = regmap_update_bits(qpcs->regmap, XPCS_EEE_MCTRL0,
++				 XPCS_EEE_SIGN_BIT | XPCS_EEE_MULT_FACT_100NS,
++				 XPCS_EEE_SIGN_BIT |
++				 FIELD_PREP(XPCS_EEE_MULT_FACT_100NS, 1));
++	if (ret)
++		return ret;
++
++	ret = regmap_update_bits(qpcs->regmap, XPCS_EEE_TXTIMER,
++				 XPCS_EEE_TSL_RES | XPCS_EEE_T1U_RES |
++				 XPCS_EEE_TWL_RES,
++				 FIELD_PREP(XPCS_EEE_TSL_RES, 0xa) |
++				 FIELD_PREP(XPCS_EEE_T1U_RES, 0x3) |
++				 FIELD_PREP(XPCS_EEE_TWL_RES, 0x16));
++	if (ret)
++		return ret;
++
++	ret = regmap_update_bits(qpcs->regmap, XPCS_EEE_RXTIMER,
++				 XPCS_EEE_100US_RES | XPCS_EEE_TWR_RES,
++				 FIELD_PREP(XPCS_EEE_100US_RES, 0xc8) |
++				 FIELD_PREP(XPCS_EEE_TWR_RES, 0x1c));
++	if (ret)
++		return ret;
++
++	ret = regmap_set_bits(qpcs->regmap, XPCS_EEE_MCTRL1,
++			      XPCS_EEE_TRN_LPI | XPCS_EEE_TRN_RXLPI);
++	if (ret)
++		return ret;
++
++	return regmap_set_bits(qpcs->regmap, XPCS_EEE_MCTRL0,
++			       XPCS_EEE_LTX_EN | XPCS_EEE_LRX_EN);
++}
++
+ static int ipq_pcs_config_usxgmii(struct ipq_pcs *qpcs,
+ 				  int index,
+ 				  phy_interface_t interface)
+@@ -578,6 +641,10 @@
+ 			ret = regmap_set_bits(qpcs->regmap, XPCS_DIG_CTRL, XPCS_SOFT_RESET);
+ 			if (ret)
+ 				return ret;
++
++			ret = ipq_pcs_config_qxgmii_eee(qpcs);
++			if (ret)
++				return ret;
+ 		}
+ 	}
+ 

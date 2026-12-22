@@ -1,0 +1,76 @@
+#!/bin/sh
+# rtl8232c-poe-getfw - copy the PoE controller firmware image out of the
+# vendor firmware that is still on the eMMC of an Alta Labs Route10.
+#
+# The image is the property of its vendor and is not part of OpenWrt. This
+# script only copies it from the device's own flash to /lib/firmware, so
+# that rtl8232c-poe can load it into the controller.
+#
+# The vendor firmware is a FIT image at a fixed raw offset (the one its boot
+# command reads, sector 0x40000). Its kernel is gzip-compressed and carries
+# the root file system as an uncompressed cpio archive, in which the image is
+# a plain file. Nothing is written to the eMMC.
+
+DEV=${1:-/dev/mmcblk0}
+SECTOR=$((0x40000))
+OUT=${2:-/lib/firmware/rtl8232c-pse.bin}
+NAME=lib/firmware/pse_image_RTL8232C
+
+die() { echo "rtl8232c-poe-getfw: $*" >&2; exit 1; }
+
+[ -b "$DEV" ] || [ -f "$DEV" ] || die "$DEV not found"
+
+# FIT header: magic d00dfeed, then the total size, big endian
+set -- $(dd if="$DEV" bs=512 skip=$SECTOR count=1 2>/dev/null | hexdump -v -n 8 -e '8/1 "%u "')
+[ "$1 $2 $3 $4" = "208 13 254 237" ] || die "no vendor firmware image at sector $SECTOR"
+size=$(( ($5 << 24) | ($6 << 16) | ($7 << 8) | $8 ))
+[ "$size" -gt 1048576 ] && [ "$size" -lt 268435456 ] || die "implausible vendor image size $size"
+count=$(( (size + 511) / 512 ))
+
+# The kernel is the first gzip stream in the image.
+gzoff=$(dd if="$DEV" bs=512 skip=$SECTOR count=8 2>/dev/null | hexdump -v -e '1/1 "%02x\n"' |
+	awk 'p2 == "1f" && p1 == "8b" && $1 == "08" { print NR - 3; exit } { p2 = p1; p1 = $1 }')
+[ -n "$gzoff" ] || die "no gzip stream found in the vendor image"
+
+kernel() {
+	dd if="$DEV" bs=512 skip=$SECTOR count=$count 2>/dev/null |
+		tail -c +$((gzoff + 1)) 2>/dev/null | gunzip 2>/dev/null
+}
+
+# Pass 1: locate the cpio entry. NUL bytes are mapped away so that the
+# search works on plain strings; offsets stay the same.
+# (The readers stop early once they have what they need; the writers'
+# "broken pipe" complaints are silenced.)
+loc=$(kernel | tr '\000' '\001' 2>/dev/null | ucode -e '
+	import * as fs from "fs";
+	const name = "'"$NAME"'";
+	let buf = "", base = 0, chunk;
+	while (length(chunk = fs.stdin.read(262144) ?? "")) {
+		buf += chunk;
+		let i = index(buf, name);
+		if (i >= 110) {
+			if (length(buf) < i + 300) continue;
+			let hdr = substr(buf, i - 110, 110);
+			if (substr(hdr, 0, 6) != "070701") { buf = substr(buf, i + 1); base += i + 1; continue; }
+			let filesize = hex(substr(hdr, 54, 8)), namesize = hex(substr(hdr, 94, 8));
+			let fname = substr(buf, i, namesize - 1);
+			let data = base + i - 110 + ((110 + namesize + 3) & ~3);
+			print(data, " ", filesize, " ", fname, "\n");
+			exit(0);
+		}
+		if (length(buf) > 4096) { base += length(buf) - 4096; buf = substr(buf, -4096); }
+	}
+	exit(1);
+') || die "PoE firmware image not found in the vendor firmware"
+
+set -- $loc
+start=$1; fsize=$2; fname=$3
+[ "$fsize" -ge 1024 ] && [ "$fsize" -le 262144 ] && [ $((fsize % 8)) -eq 0 ] ||
+	die "unexpected size $fsize for $fname"
+
+# Pass 2: copy the bytes.
+mkdir -p "$(dirname "$OUT")"
+kernel | tail -c +$((start + 1)) 2>/dev/null | head -c "$fsize" > "$OUT.tmp" || die "copy failed"
+[ "$(wc -c < "$OUT.tmp")" -eq "$fsize" ] || { rm -f "$OUT.tmp"; die "short copy"; }
+mv "$OUT.tmp" "$OUT"
+echo "$fname ($fsize bytes) -> $OUT"

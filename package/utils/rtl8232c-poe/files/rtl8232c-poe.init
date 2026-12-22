@@ -1,0 +1,56 @@
+#!/bin/sh /etc/rc.common
+
+START=18
+
+POE=/usr/sbin/rtl8232c-poe
+FW=/lib/firmware/rtl8232c-pse.bin
+
+apply_port() {
+	local name enabled
+	config_get name "$1" name
+	config_get_bool enabled "$1" enabled 1
+	[ -n "$name" ] || return 0
+	if [ "$enabled" = 1 ]; then
+		$POE on "$name"
+	else
+		$POE off "$name"
+	fi
+}
+
+start() {
+	local budget
+	[ -r "$FW" ] || case "$(board_name)" in
+	alta,route10)
+		# Not shipped with OpenWrt: copy it from the vendor firmware
+		# that the installation leaves on the eMMC.
+		/usr/sbin/rtl8232c-poe-getfw /dev/mmcblk0 "$FW" 2>&1 | logger -t rtl8232c-poe
+		;;
+	esac
+	[ -r "$FW" ] || {
+		logger -t rtl8232c-poe "no $FW, PoE stays off"
+		return 0
+	}
+	$POE load 2>&1 | logger -t rtl8232c-poe
+	config_load poe
+	config_get budget main budget 40
+	$POE budget "$budget" >/dev/null 2>&1 || {
+		logger -t rtl8232c-poe "controller not running, PoE stays off"
+		return 1
+	}
+	config_foreach apply_port port
+}
+
+reload() {
+	start
+}
+
+stop_port() {
+	local name
+	config_get name "$1" name
+	[ -n "$name" ] && $POE off "$name" 2>/dev/null
+}
+
+stop() {
+	config_load poe
+	config_foreach stop_port port
+}

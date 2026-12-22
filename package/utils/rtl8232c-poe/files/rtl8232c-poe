@@ -1,0 +1,181 @@
+#!/bin/sh
+# rtl8232c-poe - control the Realtek RTL8232C PoE PSE controller on the
+# Alta Labs Route10 over I2C, using i2ctransfer from i2c-tools.
+#
+# Written from the I2C traffic observed on a Route10 (bus 0, address 0x20)
+# and the behaviour of the chip itself; it contains no vendor code.
+# The controller needs its firmware image loaded after every power-on; this
+# script only transfers that image, it does not include it.
+#
+# Register map as observed (it follows the common 4-channel PSE layout):
+#   0x0c+ch-1  detection (low nibble) / classification (high nibble)
+#   0x10       power status: bit ch-1 = power enabled, bit 4+ch-1 = power good
+#   0x12       operating mode, 2 bits per channel: 0 = off, 3 = automatic
+#   0x2e/0x2f  supply voltage, little endian, 1/512 V per count
+#   0x30+4*(ch-1)  channel current (2 bytes LE, 1/32768 A per count)
+#   0x32+4*(ch-1)  channel voltage (2 bytes LE, 1/512 V per count)
+#   0x41       firmware revision, 0x00 while no firmware is running
+#   0x88       total power limit, 2 W per count
+#   0x8c, 0xec, 0xf4, 0xf8  firmware loader
+
+BUS=${RTL8232C_BUS:-0}
+ADDR=${RTL8232C_ADDR:-0x20}
+FW=${RTL8232C_FW:-/lib/firmware/rtl8232c-pse.bin}
+# name:channel pairs. Route10: RJ45 port 2 (lan1) is channel 2, port 3 (lan2) is channel 1.
+PORTS=${RTL8232C_PORTS:-"lan1:2 lan2:1"}
+
+die() { echo "rtl8232c-poe: $*" >&2; exit 1; }
+
+xfer() { i2ctransfer -y -f "$BUS" "$@"; }
+
+# rd <reg> <count>: prints <count> decimal values
+rd() {
+	local out v dec=""
+	out=$(xfer "w1@$ADDR" "$1" "r$2") || die "I2C read of register $1 failed"
+	for v in $out; do dec="$dec $((v))"; done
+	echo $dec
+}
+
+wr() { xfer "w$#@$ADDR" "$@" || die "I2C write to register $1 failed"; }
+
+fw_rev() { rd 0x41 1; }
+
+channel_of() {
+	local p
+	for p in $PORTS; do
+		[ "${p%%:*}" = "$1" ] && { echo "${p##*:}"; return 0; }
+	done
+	die "unknown port '$1' (known: $(for p in $PORTS; do printf '%s ' "${p%%:*}"; done))"
+}
+
+cmd_load() {
+	local fw=${1:-$FW} size rev st
+	[ -r "$fw" ] || die "firmware image $fw not found"
+	rev=$(fw_rev)
+	if [ "$rev" -ne 0 ]; then
+		echo "firmware already running (revision $((rev >> 4)).$((rev & 15))), not loading"
+		return 0
+	fi
+	size=$(wc -c < "$fw")
+	[ "$size" -gt 0 ] && [ $((size % 8)) -eq 0 ] || die "$fw: size $size is not a multiple of 8"
+
+	wr 0x8c 0x6b 0x6b 0xb6 0xb6
+	wr 0xec 0x03 0x00 0x00 0x00
+	set -- $(rd 0xec 1)
+	[ "$1" -eq 4 ] || die "controller did not enter loader state (status $1)"
+
+	# The image goes in as 4-byte words, alternately to 0xf4 and 0xf8.
+	# 40 messages per i2ctransfer call stays below the kernel's 42-message limit.
+	hexdump -v -e '4/1 "0x%02x " "\n"' "$fw" | awk -v a="$ADDR" -v bus="$BUS" '
+		{ reg = (NR % 2) ? "0xf4" : "0xf8"; line = line " w5@" a " " reg " " $0; n++ }
+		n == 40 { print "i2ctransfer -y -f " bus line " || exit 1"; line = ""; n = 0 }
+		END { if (n) print "i2ctransfer -y -f " bus line " || exit 1" }
+	' | sh || die "firmware transfer failed"
+
+	wr 0x8c 0x66 0x66 0xbb 0xbb
+	# The firmware takes a moment to come up after the loader is left.
+	local try=0
+	while rev=$(fw_rev); [ "$rev" -eq 0 ] && [ $try -lt 30 ]; do
+		try=$((try + 1))
+		usleep 100000 2>/dev/null || sleep 1
+	done
+	[ "$rev" -ne 0 ] || die "firmware did not start (status $(rd 0xec 1))"
+	echo "firmware loaded, revision $((rev >> 4)).$((rev & 15))"
+}
+
+need_fw() { [ "$(fw_rev)" -ne 0 ] || die "no firmware running, run '$0 load' first"; }
+
+cmd_budget() {
+	need_fw
+	if [ -n "$1" ]; then
+		[ "$1" -ge 2 ] 2>/dev/null && [ "$1" -le 510 ] || die "budget must be 2..510 W"
+		wr 0x88 $(($1 / 2)) 0x00 0x00 0x00
+	fi
+	echo "$(( $(rd 0x88 1) * 2 )) W"
+}
+
+# set_mode <channel> <0|3>
+set_mode() {
+	local shift=$((($1 - 1) * 2)) cur
+	cur=$(rd 0x12 1)
+	wr 0x12 $(( (cur & ~(3 << shift)) | ($2 << shift) ))
+}
+
+cmd_on() { local ch; ch=$(channel_of "$1") || exit 1; need_fw; set_mode "$ch" 3; }
+cmd_off() { local ch; ch=$(channel_of "$1") || exit 1; need_fw; set_mode "$ch" 0; }
+
+detect_name() {
+	case $1 in
+	0) echo unknown ;; 1) echo short ;; 2) echo cpd-high ;; 3) echo rsig-low ;;
+	4) echo good ;; 5) echo rsig-high ;; 6) echo open ;; 8) echo mosfet-fault ;;
+	*) echo "code-$1" ;;
+	esac
+}
+
+class_name() {
+	case $1 in
+	0) echo unknown ;; 1|2|3|4) echo "$1" ;; *) echo "code-$1" ;;
+	esac
+}
+
+cmd_status() {
+	local json=0 p name ch rev mode pstat budget vin sep="" total=0
+	[ "$1" = "-j" ] && json=1
+	rev=$(fw_rev)
+	if [ "$rev" -eq 0 ]; then
+		[ $json = 1 ] && echo '{ "firmware": null }' || echo "firmware: not loaded"
+		return 0
+	fi
+	mode=$(rd 0x12 1)
+	pstat=$(rd 0x10 1)
+	budget=$(( $(rd 0x88 1) * 2 ))
+	set -- $(rd 0x2e 2); vin=$(( $1 | $2 << 8 ))
+	[ $json = 1 ] && printf '{ "firmware": "%d.%d", "budget_w": %d, "supply_mv": %d, "ports": {' \
+		$((rev >> 4)) $((rev & 15)) "$budget" $((vin * 1000 / 512))
+	[ $json = 0 ] && printf 'firmware %d.%d, budget %d W, supply %d.%d V\n' \
+		$((rev >> 4)) $((rev & 15)) "$budget" $((vin / 512)) $((vin % 512 * 10 / 512))
+	for p in $PORTS; do
+		name=${p%%:*}; ch=${p##*:}
+		set -- $(rd $((0x30 + 4 * (ch - 1))) 4)
+		local ua=$(( ($1 | $2 << 8) * 1000000 / 32768 )) mv=$(( ($3 | $4 << 8) * 1000 / 512 ))
+		local mw=$(( ua / 100 * mv / 10000 ))
+		set -- $(rd $((0x0c + ch - 1)) 1)
+		local det=$(( $1 & 15 )) cls=$(( $1 >> 4 ))
+		local en=$(( (mode >> ((ch - 1) * 2)) & 3 )) on=$(( (pstat >> (ch - 1)) & 1 ))
+		local good=$(( (pstat >> (ch + 3)) & 1 ))
+		total=$((total + mw))
+		if [ $json = 1 ]; then
+			printf '%s "%s": { "enabled": %s, "delivering": %s, "detection": "%s", "class": "%s", "mw": %d, "mv": %d, "ua": %d }' \
+				"$sep" "$name" "$([ $en -ne 0 ] && echo true || echo false)" \
+				"$([ $on = 1 ] && [ $good = 1 ] && echo true || echo false)" \
+				"$(detect_name $det)" "$(class_name $cls)" "$mw" "$mv" "$ua"
+			sep=","
+		else
+			printf '%-5s %-8s %-10s detection %-9s class %-7s %2d.%d W  %2d.%d V  %3d mA\n' \
+				"$name" "$([ $en -ne 0 ] && echo enabled || echo disabled)" \
+				"$([ $on = 1 ] && [ $good = 1 ] && echo delivering || echo idle)" \
+				"$(detect_name $det)" "$(class_name $cls)" \
+				$((mw / 1000)) $((mw % 1000 / 100)) $((mv / 1000)) $((mv % 1000 / 100)) $((ua / 1000))
+		fi
+	done
+	[ $json = 1 ] && printf ' }, "total_mw": %d }\n' "$total"
+	return 0
+}
+
+case "$1" in
+load)   cmd_load "$2" ;;
+budget) cmd_budget "$2" ;;
+on)     cmd_on "${2:?port}" ;;
+off)    cmd_off "${2:?port}" ;;
+status) cmd_status "$2" ;;
+*)
+	cat <<EOF
+usage: $0 load [image]      load the controller firmware (after power-on)
+       $0 budget [watts]    show or set the total power limit
+       $0 on|off <port>     enable or disable PoE on a port
+       $0 status [-j]       show controller and port state
+ports: $(for p in $PORTS; do printf '%s ' "${p%%:*}"; done)
+EOF
+	exit 1
+	;;
+esac

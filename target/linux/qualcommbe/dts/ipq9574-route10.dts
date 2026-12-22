@@ -105,6 +105,7 @@
 	 */
 	sfp5: sfp-5 {
 		compatible = "sff,sfp";
+		maximum-power-milliwatt = <2000>;
 		pinctrl-0 = <&sfp_pins_wan2>;
 		pinctrl-names = "default";
 		i2c-bus = <&blsp1_i2c4>;
@@ -115,6 +116,7 @@
 
 	sfp6: sfp-6 {
 		compatible = "sff,sfp";
+		maximum-power-milliwatt = <2000>;
 		pinctrl-0 = <&sfp_pins_lan4>;
 		pinctrl-names = "default";
 		i2c-bus = <&blsp1_i2c1>;

@@ -1,0 +1,152 @@
+From: Robin L <robin@leblon.tech>
+Date: Mon, 21 Dec 2026 01:00:00 +0100
+Subject: [PATCH] net: phy: qca808x: add LED support for QCA8084
+
+The QCA8084 entry of the driver shares its probe function and private
+data with the QCA8081 but does not set the LED callbacks, so the three
+LEDs of each port cannot be used. Hook up the existing callbacks. The
+LED control, force and polarity registers of the QCA8084 are laid out as
+on the QCA8081: on an Alta Labs Route10 the speed rules for 10/100M, 1G
+and 2.5G, active-low polarity and the traffic blink all behave as
+programmed.
+
+That alone changes nothing at the pins. The LED signals of the QCA8084
+share package pins with other functions, and a pin carries its LED
+signal only after it was switched to the LED function in the pin
+controller of the package (register 0xc400000 + 0x1000 * pin, function
+select in bits 5:2). LED0 of port n is on pin 2 + n, LED1 on pin 16 + n
+and LED2 on pin 6 + n; the function number is 1 for LED0 and LED1 and
+3, 2, 2, 3 for LED2 of ports 0 to 3. These numbers are the ones
+Qualcomm's qca-ssdk uses (qca808x_led.c, ssdk_mht_pinctrl.h). Switch the
+pins of the LEDs that the device tree describes when the PHY is
+initialised. On the Route10 all twelve pins read 0xc1 before, i.e.
+function 0, and the LED function afterwards.
+
+The pins are switched through direct register access from the PHY
+driver. A pin controller driver for the package would be the proper
+home for this once more than the LED pins are needed.
+
+Assisted-by: hermes-agent:claude-fable-5-2
+Signed-off-by: Robin L <robin@leblon.tech>
+---
+ drivers/net/phy/qcom/qca808x.c | 95 ++++++++++++++++++++++++++++++++++
+ 1 file changed, 95 insertions(+)
+
+--- a/drivers/net/phy/qcom/qca808x.c
++++ b/drivers/net/phy/qcom/qca808x.c
+@@ -267,6 +267,91 @@ qca8084_mii_modify_exit:
+ 	return ret;
+ };
+ 
++static int qca8084_mii_read(struct phy_device *phydev, u32 regaddr, u32 *val)
++{
++	struct mii_bus *bus = phydev->mdio.bus;
++	int ret;
++
++	mutex_lock(&bus->mdio_lock);
++	ret = __qca8084_set_page(bus, FIELD_GET(QCA8084_MII_SW_ADDR_MASK, regaddr),
++				 FIELD_GET(QCA8084_MII_PAGE_MASK, regaddr));
++	if (ret >= 0)
++		ret = __qca8084_mii_read(bus, QCA8084_LOW_ADDR_PREFIX |
++					 FIELD_GET(QCA8084_MII_PHY_ADDR_MASK, regaddr),
++					 FIELD_GET(QCA8084_MII_REG_MASK, regaddr),
++					 val);
++	mutex_unlock(&bus->mdio_lock);
++
++	return ret;
++}
++
++/* The LED signals of the QCA8084 share package pins with other functions
++ * and reach a pin only after it was switched to its LED function in the
++ * pin controller of the package. LED0 of port n is on pin 2 + n, LED1 on
++ * pin 16 + n and LED2 on pin 6 + n.
++ */
++#define QCA8084_TLMM_GPIO_CFG(pin)		(0xc400000 + 0x1000 * (pin))
++#define QCA8084_TLMM_GPIO_CFG_FUNC		GENMASK(5, 2)
++
++static const u8 qca8084_led_pin[] = { 2, 16, 6 };
++static const u8 qca8084_led_func[][4] = {
++	{ 1, 1, 1, 1 },
++	{ 1, 1, 1, 1 },
++	{ 3, 2, 2, 3 },
++};
++
++static int qca8084_led_pins_init(struct phy_device *phydev)
++{
++	struct device_node *np = phydev->mdio.dev.of_node;
++	struct qca808x_priv *priv = phydev->priv;
++	struct device_node *leds, *led;
++	u32 index, reg, func, before, after;
++	int ret = 0;
++
++	leds = of_get_child_by_name(np, "leds");
++	if (!leds)
++		return 0;
++
++	if (!of_property_present(np, "qcom,xpcs-channel") ||
++	    priv->channel_id > 3) {
++		phydev_warn(phydev, "port number unknown, LED pins not set up\n");
++		goto out;
++	}
++
++	for_each_available_child_of_node(leds, led) {
++		if (of_property_read_u32(led, "reg", &index) ||
++		    index >= ARRAY_SIZE(qca8084_led_pin))
++			continue;
++
++		reg = QCA8084_TLMM_GPIO_CFG(qca8084_led_pin[index] +
++					    priv->channel_id);
++		func = qca8084_led_func[index][priv->channel_id];
++
++		ret = qca8084_mii_read(phydev, reg, &before);
++		if (!ret)
++			ret = qca8084_mii_modify(phydev, reg,
++						 QCA8084_TLMM_GPIO_CFG_FUNC,
++						 FIELD_PREP(QCA8084_TLMM_GPIO_CFG_FUNC,
++							    func));
++		if (!ret)
++			ret = qca8084_mii_read(phydev, reg, &after);
++		if (ret) {
++			of_node_put(led);
++			break;
++		}
++
++		if (before != after)
++			phydev_dbg(phydev,
++				   "LED%u: pin %u config 0x%x -> 0x%x\n",
++				   index,
++				   qca8084_led_pin[index] + priv->channel_id,
++				   before, after);
++	}
++out:
++	of_node_put(leds);
++	return ret;
++}
++
+ static int qca808x_phy_fast_retrain_config(struct phy_device *phydev)
+ {
+ 	int ret;
+@@ -971,6 +1056,10 @@ static int qca8084_config_init(struct ph
+ 			return ret;
+ 	}
+ 
++	ret = qca8084_led_pins_init(phydev);
++	if (ret)
++		return ret;
++
+ 	if (phydev->interface == PHY_INTERFACE_MODE_10G_QXGMII)
+ 		__set_bit(PHY_INTERFACE_MODE_10G_QXGMII,
+ 			  phydev->possible_interfaces);
+@@ -1266,6 +1355,12 @@ static struct phy_driver qca808x_driver[
+ 	.link_change_notify	= qca8084_link_change_notify,
+ 	.probe			= qca8084_probe,
+ 	.remove			= qca8084_remove,
++	.led_brightness_set	= qca808x_led_brightness_set,
++	.led_blink_set		= qca808x_led_blink_set,
++	.led_hw_is_supported	= qca808x_led_hw_is_supported,
++	.led_hw_control_set	= qca808x_led_hw_control_set,
++	.led_hw_control_get	= qca808x_led_hw_control_get,
++	.led_polarity_set	= qca808x_led_polarity_set,
+ }, };
+ 
+ module_phy_driver(qca808x_driver);

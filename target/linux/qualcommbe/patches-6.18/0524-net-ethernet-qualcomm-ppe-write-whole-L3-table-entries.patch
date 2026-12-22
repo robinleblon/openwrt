@@ -1,0 +1,88 @@
+From: Robin L <robin@leblon.tech>
+Date: Sun, 20 Dec 2026 12:00:00 +0100
+Subject: [PATCH] net: ethernet: qualcomm: ppe: write whole L3 table entries
+
+Fix for the PPE offload series (openwrt PR 24178), found on an Alta
+Labs Route10 (IPQ9574).
+
+Binding a port to its L3 interface changed word 0 of the four-word
+L3_VP_PORT entry with a single-word update. On the board that word stayed
+zero for every port, so no ingress port had an L3 interface and flows were
+hit but never used for forwarding. Read and write the whole entry, as the
+other users of the table do, and do the same for the router MAC bitmap in
+the three-word IN_L3_IF entries.
+
+Assisted-by: hermes-agent:claude-fable-5-2
+Signed-off-by: Robin L <robin@leblon.tech>
+---
+--- a/drivers/net/ethernet/qualcomm/ppe/ppe_flow.c
++++ b/drivers/net/ethernet/qualcomm/ppe/ppe_flow.c
+@@ -297,6 +297,25 @@ int ppe_flow_stats_get(struct ppe_device
+  *
+  * Return: 0 on success, negative error code on failure.
+  */
++/* Change one field of a table entry that is wider than one word by
++ * reading and writing the whole entry. On IPQ9574 a single-word update
++ * of the L3_VP_PORT table was seen to have no effect.
++ */
++static int ppe_flow_tbl_update(struct ppe_device *ppe_dev, u32 reg, int words,
++			       int word, u32 mask, u32 val)
++{
++	u32 row[4];
++	int ret;
++
++	ret = regmap_bulk_read(ppe_dev->regmap, reg, row, words);
++	if (ret)
++		return ret;
++
++	row[word] = (row[word] & ~mask) | (val & mask);
++
++	return regmap_bulk_write(ppe_dev->regmap, reg, row, words);
++}
++
+ int ppe_my_mac_set(struct ppe_device *ppe_dev, int index, const u8 *addr,
+ 		   bool valid)
+ {
+@@ -320,10 +339,9 @@ int ppe_my_mac_set(struct ppe_device *pp
+ 		 * interface which used its previous address.
+ 		 */
+ 		for (i = 0; i < PPE_IN_L3_IF_TBL_ENTRIES; i++) {
+-			reg = PPE_IN_L3_IF_TBL_ADDR +
+-			      PPE_IN_L3_IF_TBL_INC * i + sizeof(u32);
+-			ret = regmap_update_bits(ppe_dev->regmap, reg,
+-						 my_mac_mask, 0);
++			reg = PPE_IN_L3_IF_TBL_ADDR + PPE_IN_L3_IF_TBL_INC * i;
++			ret = ppe_flow_tbl_update(ppe_dev, reg, 3, 1,
++						  my_mac_mask, 0);
+ 			if (ret)
+ 				return ret;
+ 		}
+@@ -412,16 +430,15 @@ int ppe_l3_if_set(struct ppe_device *ppe
+ int ppe_l3_if_my_mac_set(struct ppe_device *ppe_dev, int index, int my_mac,
+ 			 bool enable)
+ {
+-	u32 reg = PPE_IN_L3_IF_TBL_ADDR + PPE_IN_L3_IF_TBL_INC * index +
+-		  sizeof(u32);
++	u32 reg = PPE_IN_L3_IF_TBL_ADDR + PPE_IN_L3_IF_TBL_INC * index;
+ 	u32 mask;
+ 
+ 	if (my_mac < 0 || my_mac >= PPE_MY_MAC_TBL_ENTRIES)
+ 		return -EINVAL;
+ 
+ 	mask = FIELD_PREP(PPE_IN_L3_IF_W1_MAC_BITMAP, BIT(my_mac));
+-	return regmap_update_bits(ppe_dev->regmap, reg, mask,
+-				  enable ? mask : 0);
++	return ppe_flow_tbl_update(ppe_dev, reg, 3, 1, mask,
++				   enable ? mask : 0);
+ }
+ 
+ int ppe_l3_if_clear(struct ppe_device *ppe_dev, int index)
+@@ -567,7 +584,7 @@ int ppe_port_l3_if_set(struct ppe_device
+ 		val = PPE_L3_VP_PORT_W0_L3_IF_VALID |
+ 		      FIELD_PREP(PPE_L3_VP_PORT_W0_L3_IF_INDEX, l3_if);
+ 
+-	return regmap_update_bits(ppe_dev->regmap, reg, mask, val);
++	return ppe_flow_tbl_update(ppe_dev, reg, 4, 0, mask, val);
+ }
+ 
+ /**

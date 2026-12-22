@@ -1,0 +1,85 @@
+From: Robin L <robin@leblon.tech>
+Date: Sun, 20 Dec 2026 12:00:00 +0100
+Subject: [PATCH] net: ethernet: qualcomm: ppe: program the path MTU of flow entries
+
+Fix for the PPE offload series (openwrt PR 24178), found on an Alta
+Labs Route10 (IPQ9574).
+
+IPQ9574 flow entries carry a path MTU and a bit that selects whether the
+L3 length is compared against it. Both were left zero, so every packet
+with DF set failed the check and was redirected to the CPU with CPU code
+94; the flows were installed and marked offloaded but never forwarded
+anything. Fill in the MTU of the egress interface, or of the PPPoE
+session for flows that leave through one.
+
+Assisted-by: hermes-agent:claude-fable-5-2
+Signed-off-by: Robin L <robin@leblon.tech>
+---
+--- a/drivers/net/ethernet/qualcomm/ppe/ppe_regs.h
++++ b/drivers/net/ethernet/qualcomm/ppe/ppe_regs.h
+@@ -692,6 +692,12 @@
+ #define PPE_FLOW_W3_L4_SPORT			GENMASK(27, 12)
+ #define PPE_FLOW_W3_L4_DPORT_LO			GENMASK(31, 28)
+ #define PPE_FLOW_W4_L4_DPORT_HI			GENMASK(11, 0)
++#define PPE_FLOW_W4_PMTU_CHECK_L3		BIT(20)
++#define PPE_FLOW_W4_PMTU_LO			GENMASK(31, 21)
++#define PPE_FLOW_W5_PMTU_HI			GENMASK(2, 0)
++#define PPE_FLOW_V6_W2_PMTU_CHECK_L3		BIT(20)
++#define PPE_FLOW_V6_W2_PMTU_LO			GENMASK(31, 21)
++#define PPE_FLOW_V6_W3_PMTU_HI			GENMASK(2, 0)
+ 
+ /* An IPv6 flow entry (entry type 1) spans two flow table entries: 9
+  * words. Words 0 and 1 match the IPv4 layout and the L4 ports sit at
+--- a/drivers/net/ethernet/qualcomm/ppe/ppe_flow.h
++++ b/drivers/net/ethernet/qualcomm/ppe/ppe_flow.h
+@@ -50,6 +50,8 @@ struct ppe_flow_nexthop {
+  * @host_index: Source host-table index returned by hardware.
+  * @nat_port: Translated source port of SNAT flows, translated
+  * destination port of DNAT flows.
++ * @mtu: MTU of the egress interface. The flow entry carries it and
++ * the hardware punts every packet that exceeds it.
+  */
+ struct ppe_flow_entry {
+ 	union {
+@@ -64,6 +66,7 @@ struct ppe_flow_entry {
+ 	u16 nexthop;
+ 	u16 host_index;
+ 	__be16 nat_port;
++	u16 mtu;
+ };
+ 
+ int ppe_flow_hw_init(struct ppe_device *ppe_dev);
+--- a/drivers/net/ethernet/qualcomm/ppe/ppe_flow.c
++++ b/drivers/net/ethernet/qualcomm/ppe/ppe_flow.c
+@@ -163,12 +163,20 @@ static void ppe_flow_entry_pack(const st
+ 		val[6] = dip[1] >> 20 | dip[2] << 12;
+ 		val[7] = dip[2] >> 20 | dip[3] << 12;
+ 		val[8] = FIELD_PREP(PPE_FLOW_V6_W8_IP_ADDR_4, dip[3] >> 20);
++		val[2] |= PPE_FLOW_V6_W2_PMTU_CHECK_L3 |
++			  FIELD_PREP(PPE_FLOW_V6_W2_PMTU_LO,
++				     flow->mtu & GENMASK(10, 0));
++		val[3] |= FIELD_PREP(PPE_FLOW_V6_W3_PMTU_HI, flow->mtu >> 11);
+ 	} else {
+ 		u32 ip = be32_to_cpu(flow->dip.ip4);
+ 
+ 		val[2] = FIELD_PREP(PPE_FLOW_W2_IP_ADDR_LO,
+ 				    ip & GENMASK(19, 0));
+ 		val[3] |= FIELD_PREP(PPE_FLOW_W3_IP_ADDR_HI, ip >> 20);
++		val[4] |= PPE_FLOW_W4_PMTU_CHECK_L3 |
++			  FIELD_PREP(PPE_FLOW_W4_PMTU_LO,
++				     flow->mtu & GENMASK(10, 0));
++		val[5] |= FIELD_PREP(PPE_FLOW_W5_PMTU_HI, flow->mtu >> 11);
+ 	}
+ }
+ 
+--- a/drivers/net/ethernet/qualcomm/ppe/ppe_flowtable.c
++++ b/drivers/net/ethernet/qualcomm/ppe/ppe_flowtable.c
+@@ -2399,6 +2399,8 @@ static int ppe_ft_flow_replace(struct pp
+ 
+ 	flow->nexthop = nexthop;
+ 	flow->entry.nexthop = nexthop;
++	flow->entry.mtu = data.pppoe_sid >= 0 ? ft->pppoe[flow->pppoe].mtu :
++						odev->mtu;
+ 
+ 	ret = ppe_ft_host_get(ft, &flow->entry);
+ 	if (ret)

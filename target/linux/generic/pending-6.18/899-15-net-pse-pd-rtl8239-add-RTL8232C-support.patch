@@ -1,0 +1,113 @@
+From: Robin Leblon <robin@leblon.tech>
+Date: Thu, 24 Dec 2026 14:00:01 +0100
+Subject: [PATCH] net: pse-pd: rtl8239: add RTL8232C support
+
+The RTL8232C on the Alta Labs Route10 answers like an RTL8239: Realtek
+ID at both addresses (0x3c running, 0x39 in the loader), firmware
+status 0x24 while running, the same port registers and scaling, and an
+image with the 0x8239 magic and a zero 32-bit sum. The reset and the
+download through the broadcast address work on it unchanged.
+
+Add a chip info for it: classes 0 to 4, its own firmware name for
+both chip types (the type register reads 2, as on an RTL8239C), no
+LED select, and the load at probe, as the bus is a hardware one. The
+class codes are decoded as on the RTL8238; only class 3 was seen on
+hardware. Name the chip in the Kconfig entry, the file header and the
+module description.
+
+The chip is back in its loader after every restart of the Route10, a
+warm reboot included.
+
+Assisted-by: hermes-agent:claude-fable-5-2
+Signed-off-by: Robin Leblon <robin@leblon.tech>
+---
+--- a/drivers/net/pse-pd/Kconfig
++++ b/drivers/net/pse-pd/Kconfig
+@@ -64,13 +64,13 @@ config PSE_ICPLUS_IP804
+ 	  module will be called icplus_ip804.
+ 
+ config PSE_REALTEK_RTL8239
+-	tristate "Realtek RTL8238/RTL8239 PSE controller"
++	tristate "Realtek RTL8232C/RTL8238/RTL8239 PSE controller"
+ 	depends on I2C
+ 	select FW_LOADER
+ 	help
+-	  This module provides support for the Realtek RTL8238 and RTL8239
+-	  PoE PSE controllers, driven directly over I2C without a PSE
+-	  microcontroller in front of them.
++	  This module provides support for the Realtek RTL8232C, RTL8238
++	  and RTL8239 PoE PSE controllers, driven directly over I2C without
++	  a PSE microcontroller in front of them.
+ 
+ 	  To compile this driver as a module, choose M here: the
+ 	  module will be called realtek-rtl8239.
+--- a/drivers/net/pse-pd/realtek-rtl8239.c
++++ b/drivers/net/pse-pd/realtek-rtl8239.c
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ /*
+- * Realtek RTL8238 and RTL8239 PoE PSE controller driver
++ * Realtek RTL8232C, RTL8238 and RTL8239 PoE PSE controller driver
+  *
+  * The RTL8239 is an 8-channel IEEE 802.3af/at/bt PSE controller. Its register
+  * map follows TI's TPS2388x (operating mode 0x12, power status 0x10, class
+@@ -32,6 +32,12 @@
+  * pins have to be switched to the LED function after each load, as the
+  * Ubiquiti firmware does.
+  *
++ * The RTL8232C is another 802.3af/at sibling, as found on the Alta Labs
++ * Route10, where it feeds two ports: the same download, image format, status
++ * and port registers, classes 0-4. The image the Route10's vendor system
++ * loads starts with the ports in auto mode, and the vendor system writes a
++ * total power limit to 0x88, which is the GPIO register on the RTL8238.
++ *
+  * Copyright (C) 2026 Ross Cawston <ross@r-sc.ca>
+  */
+ 
+@@ -111,7 +117,7 @@
+ #define RTL8239_UV_PER_LSB_X512		1000000
+ 
+ /**
+- * struct rtl8239_chip_info - what differs between the RTL8238 and RTL8239
++ * struct rtl8239_chip_info - what differs between the chips
+  * @fw_name: default firmware image
+  * @fw_name_c: default firmware image of a C part (chip type 2)
+  * @led_sel: switch the GPIO pins to the LED function once the firmware runs
+@@ -1259,9 +1265,17 @@ static const struct rtl8239_chip_info rtl8239_info = {
+ 	.fw_name = "realtek/rtl8239-bt.bin",
+ 	.fw_name_c = "realtek/rtl8239c-bt.bin",
+ 	.max_class = 8,
++};
++
++/* The chip type register reads 2 like a C part: one name for both */
++static const struct rtl8239_chip_info rtl8232c_info = {
++	.fw_name = "realtek/rtl8232c.bin",
++	.fw_name_c = "realtek/rtl8232c.bin",
++	.max_class = 4,
+ };
+ 
+ static const struct i2c_device_id rtl8239_id[] = {
++	{ "rtl8232c", (kernel_ulong_t)&rtl8232c_info },
+ 	{ "rtl8238b", (kernel_ulong_t)&rtl8238_info },
+ 	{ "rtl8239", (kernel_ulong_t)&rtl8239_info },
+ 	{ }
+@@ -1269,6 +1283,7 @@ static const struct of_device_id rtl8239_of_match[] = 
+ MODULE_DEVICE_TABLE(i2c, rtl8239_id);
+ 
+ static const struct of_device_id rtl8239_of_match[] = {
++	{ .compatible = "realtek,rtl8232c", .data = &rtl8232c_info },
+ 	{ .compatible = "realtek,rtl8238b", .data = &rtl8238_info },
+ 	{ .compatible = "realtek,rtl8239", .data = &rtl8239_info },
+ 	{ }
+@@ -1285,9 +1300,10 @@ module_i2c_driver(rtl8239_driver);
+ };
+ module_i2c_driver(rtl8239_driver);
+ 
++MODULE_FIRMWARE("realtek/rtl8232c.bin");
+ MODULE_FIRMWARE("realtek/rtl8238b.bin");
+ MODULE_FIRMWARE("realtek/rtl8238c.bin");
+ MODULE_FIRMWARE("realtek/rtl8239-bt.bin");
+ MODULE_FIRMWARE("realtek/rtl8239c-bt.bin");
+-MODULE_DESCRIPTION("Realtek RTL8238/RTL8239 PoE PSE controller");
++MODULE_DESCRIPTION("Realtek RTL8232C/RTL8238/RTL8239 PoE PSE controller");
+ MODULE_LICENSE("GPL");

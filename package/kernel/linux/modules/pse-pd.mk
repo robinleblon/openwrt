@@ -181,7 +181,7 @@ $(eval $(call KernelPackage,pse-icplus-ip804))
 
 define KernelPackage/pse-realtek-rtl8239
   SUBMENU:=$(PSE_MENU)
-  TITLE:=Realtek RTL8238/RTL8239 PSE controller support
+  TITLE:=Realtek RTL8232C/RTL8238/RTL8239 PSE controller support
   KCONFIG:=CONFIG_PSE_REALTEK_RTL8239
   DEPENDS:=+kmod-i2c-core
   FILES:=$(LINUX_DIR)/drivers/net/pse-pd/realtek-rtl8239.ko
@@ -190,20 +190,21 @@ define KernelPackage/pse-realtek-rtl8239
 endef
 
 define KernelPackage/pse-realtek-rtl8239/description
- Kernel module for Realtek RTL8238 and RTL8239 PoE PSE controllers driven
- directly over I2C, without a PSE microcontroller in front of them. The chip
- firmware is not included; see the driver.
+ Kernel module for Realtek RTL8232C, RTL8238 and RTL8239 PoE PSE controllers
+ driven directly over I2C, without a PSE microcontroller in front of them.
+ The chip firmware is not included; see the driver.
 endef
 
 # The firmware is copied in by the owner, so keep it across sysupgrade:
 # rtl8239-bt.bin, or rtl8239c-bt.bin on an RTL8239C; rtl8238b.bin, or
-# rtl8238c.bin on an RTL8238C
+# rtl8238c.bin on an RTL8238C; rtl8232c.bin on an RTL8232C
 define KernelPackage/pse-realtek-rtl8239/install
 	$(INSTALL_DIR) $(1)/lib/upgrade/keep.d
 	echo /lib/firmware/realtek/rtl8239-bt.bin > $(1)/lib/upgrade/keep.d/pse-realtek-rtl8239
 	echo /lib/firmware/realtek/rtl8239c-bt.bin >> $(1)/lib/upgrade/keep.d/pse-realtek-rtl8239
 	echo /lib/firmware/realtek/rtl8238b.bin >> $(1)/lib/upgrade/keep.d/pse-realtek-rtl8239
 	echo /lib/firmware/realtek/rtl8238c.bin >> $(1)/lib/upgrade/keep.d/pse-realtek-rtl8239
+	echo /lib/firmware/realtek/rtl8232c.bin >> $(1)/lib/upgrade/keep.d/pse-realtek-rtl8239
 endef
 
 $(eval $(call KernelPackage,pse-realtek-rtl8239))
